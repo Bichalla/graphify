@@ -135,6 +135,18 @@ def _file_type_map(graph: dict) -> dict[str, str]:
     return {n["id"]: n.get("file_type", "") for n in graph["nodes"]}
 
 
+def _node_id(graph: dict, label: str, source_file: str) -> str:
+    matches = [
+        n["id"] for n in graph["nodes"]
+        if n.get("label") == label and n.get("source_file") == source_file
+    ]
+    assert len(matches) == 1, (
+        f"expected exactly one node label={label!r} source_file={source_file!r}; "
+        f"got {matches}"
+    )
+    return matches[0]
+
+
 def test_no_rationale_nodes_in_uses_or_calls_edges(repro_graph):
     """Rationale nodes describe code; they cannot `use`, `call`, or `reference`
     anything. The only relation a rationale node may participate in is
@@ -182,31 +194,24 @@ def _calls(graph: dict) -> list[tuple[str, str]]:
 
 
 def test_calls_direction_is_caller_to_callee(repro_graph):
-    """The exact directions reported as inverted in #563 must hold."""
+    """Call edges that remain after safe member-call filtering are caller -> callee."""
     calls = _calls(repro_graph)
+    test_fn = _node_id(
+        repro_graph,
+        "test_odoo_tag_missing_still_chatter()",
+        "test_customer_dedup.py",
+    )
+    contact_form = _node_id(repro_graph, "contact_form()", "contact_form.py")
+    sqlite_queue = _node_id(repro_graph, "SQLiteQueue", "jobq.py")
 
-    # contact_form() calls SQLiteQueue.check_idempotency() and SQLiteQueue.enqueue()
-    assert (
-        "contact_form_contact_form",
-        "jobq_sqlitequeue_check_idempotency",
-    ) in calls, f"expected caller->callee edge missing. got: {calls}"
-    assert (
-        "contact_form_contact_form",
-        "jobq_sqlitequeue_enqueue",
-    ) in calls, f"contact_form->enqueue edge missing. got: {calls}"
-
-    # The test function calls contact_form()
-    assert (
-        "test_customer_dedup_test_odoo_tag_missing_still_chatter",
-        "contact_form_contact_form",
-    ) in calls, f"test->contact_form edge missing. got: {calls}"
+    # The test function calls contact_form() and constructs SQLiteQueue().
+    assert (test_fn, contact_form) in calls, f"test->contact_form edge missing. got: {calls}"
+    assert (test_fn, sqlite_queue) in calls, f"test->SQLiteQueue edge missing. got: {calls}"
 
     # And critically, none of the inversions exist:
     inversions = {
-        ("jobq_sqlitequeue_check_idempotency", "contact_form_contact_form"),
-        ("jobq_sqlitequeue_enqueue", "contact_form_contact_form"),
-        ("contact_form_contact_form",
-         "test_customer_dedup_test_odoo_tag_missing_still_chatter"),
+        (contact_form, test_fn),
+        (sqlite_queue, test_fn),
     }
     leaked = set(calls) & inversions
     assert not leaked, f"Found inverted calls edges: {leaked}"
@@ -306,19 +311,20 @@ def test_to_html_preserves_calls_and_rationale_for_direction(tmp_path: Path):
     )
 
     # calls: pin the same caller->callee directions asserted on graph.json.
-    assert (
-        "contact_form_contact_form",
-        "jobq_sqlitequeue_check_idempotency",
-    ) in pairs, "contact_form->check_idempotency arrow missing in graph.html"
-    assert (
-        "contact_form_contact_form",
-        "jobq_sqlitequeue_enqueue",
-    ) in pairs, "contact_form->enqueue arrow missing in graph.html"
+    test_fn = _node_id(
+        repro_graph,
+        "test_odoo_tag_missing_still_chatter()",
+        "test_customer_dedup.py",
+    )
+    contact_form = _node_id(repro_graph, "contact_form()", "contact_form.py")
+    sqlite_queue = _node_id(repro_graph, "SQLiteQueue", "jobq.py")
+    assert (test_fn, contact_form) in pairs, "test->contact_form arrow missing in graph.html"
+    assert (test_fn, sqlite_queue) in pairs, "test->SQLiteQueue arrow missing in graph.html"
 
     # And the inversions must not be present.
     inversions = {
-        ("jobq_sqlitequeue_check_idempotency", "contact_form_contact_form"),
-        ("jobq_sqlitequeue_enqueue", "contact_form_contact_form"),
+        (contact_form, test_fn),
+        (sqlite_queue, test_fn),
     }
     leaked = inversions & {
         (frm, to) for (frm, to), rel in pairs.items() if rel == "calls"

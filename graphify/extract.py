@@ -1076,6 +1076,7 @@ def _extract_generic(path: Path, config: LanguageConfig) -> dict:
         if node.type in config.call_types:
             callee_name: str | None = None
             is_member_call: bool = False
+            func_node = None
 
             # Special handling per language
             if config.ts_module == "tree_sitter_swift":
